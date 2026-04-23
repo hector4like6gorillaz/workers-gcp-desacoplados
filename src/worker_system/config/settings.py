@@ -16,7 +16,7 @@ class Settings(BaseSettings):
     # =========================================================
     # 📬 PUB/SUB
     # =========================================================
-    GCP_PROJECT_ID: Optional[str] = None
+    GCP_PROJECT_ID: Optional[str] = None 
 
     PUBSUB_EMULATOR_HOST: Optional[str] = None
 
@@ -37,6 +37,7 @@ class Settings(BaseSettings):
     # 🗄️ DATABASE (opcional)
     # =========================================================
     DATABASE_URL: Optional[str] = None
+    DATABASE_SCHEMA: Optional[str] = None
 
     # =========================================================
     # 🔐 SECURITY (opcional)

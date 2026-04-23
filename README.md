@@ -1,41 +1,47 @@
-# 🌐 Worker Monolítico - Template
+# 🌐 Worker Event-Driven - Template
 
-Este repositorio contiene un **worker desacoplado** basado en eventos que consume mensajes desde Pub/Sub (emulado o GCP real), puede interactuar con storage (MinIO/GCS) y opcionalmente con base de datos.  
-Está pensado como **template para construir nuevos workers** dentro de un workspace de desarrollo local o en producción.
+Este repositorio contiene un **worker desacoplado** basado en eventos que consume mensajes desde Pub/Sub (emulado o GCP real), interactúa con storage (MinIO/GCS) y persiste resultados en base de datos.
 
-> ⚠️ Este worker está diseñado para ejecutarse **dentro del workspace principal**, que provee Pub/Sub, MinIO y base de datos.  
-> Para levantar todo el entorno, consulta el README del workspace.
+Está pensado como **template base para construir workers reales**, siguiendo buenas prácticas de:
+- procesamiento asíncrono
+- persistencia de jobs
+- control de errores
+- observabilidad
 
 ---
 
 ## 📦 Estructura del proyecto
 
-
 ```
 worker_system/
 ├── config/
-│ └── settings.py # Variables de entorno y configuración
+│ └── settings.py              # Variables de entorno
 ├── core/
-│ ├── database.py # Inicialización de DB (local o Cloud SQL)
-│ └── logger.py # Logger con colores
+│ ├── database.py             # Conexión DB (Local / Cloud SQL)
+│ └── logger.py               # Logger
+├── db/
+│ ├── base.py                 # Base de SQLAlchemy
+│ └── database_tables.py      # Nombres de tablas
 ├── integrations/
-│ ├── pubsub.py # Cliente Pub/Sub (emulador o real)
-│ └── storage.py # Cliente de Storage (MinIO / GCS)
+│ ├── pubsub.py               # Cliente Pub/Sub
+│ └── storage.py              # Cliente Storage (MinIO/GCS)
 ├── shared/
-│ ├── base_worker.py # Clase base para workers
-│ └── utils.py # Funciones auxiliares
+│ ├── base_worker.py          # Clase base del worker
+│ └── utils.py
 └── workers/
-└── example/
-├── job.py # Job de ejemplo
-└── main.py # Entry point del worker
-````
+    └── example/
+        ├── job.py            # Lógica del job
+        ├── main.py           # Entry point
+        └── model.py          # Modelo DB del job
+```
 
 ---
 
 ## ⚙️ Configuración
 
-Todas las variables se cargan desde un archivo `.env.localdev` (o `.env` en producción).  
-Ejemplo de variables importantes:
+Se utiliza `.env.localdev` para entorno local.
+
+### 🔹 Generales
 
 ```
 PROJECT_NAME=event-worker-template
@@ -43,15 +49,15 @@ ENVIRONMENT_NAME=LOCALDEV
 LOG_LEVEL=DEBUG
 ```
 
-# Pub/Sub
+### 🔹 Pub/Sub
 
 ```
 GCP_PROJECT_ID=poc-realidad-alterada
 PUBSUB_EMULATOR_HOST=http://pubsub-emulator:8085
-EXAMPLE_SUBSCRIPTION_ID=example-subscription
+EXAMPLE_SUBSCRIPTION_ID=example-sub
 ```
 
-# Storage
+### 🔹 Storage
 
 ```
 STORAGE_PROVIDER=minio
@@ -62,167 +68,268 @@ MINIO_SECRET_KEY=password123
 MINIO_SECURE=False
 ```
 
-# Database (opcional)
+### 🔹 Database
 
 ```
 DATABASE_URL=postgresql+asyncpg://admin:password@db:5432/app_db
+DATABASE_SCHEMA=workspace
 ```
 
-> ⚠️ Si no configuras DB o storage, el worker seguirá ejecutándose pero ciertas funcionalidades estarán deshabilitadas.
-
 ---
 
-## 🚀 Cómo ejecutar
+## 🚀 Ejecución
 
-El worker se orquesta desde el **workspace** mediante Docker Compose.  
-No es necesario levantar todo desde este repo, solo referencia al worker en el compose.
+Desde el workspace principal:
 
-Ejemplo desde el workspace:
-
+```
 docker compose up worker-example
+```
 
-Esto levantará:
-
-- Pub/Sub Emulator (o GCP real)
+El worker se conecta automáticamente a:
+- Pub/Sub Emulator
 - MinIO
-- PostgreSQL (si está configurado)
-- El worker `example`
+- PostgreSQL
 
 ---
 
-## 🧠 Cómo funciona un worker
+## 🧠 Flujo del Worker
 
-1. Se instancia la configuración (`Settings`) desde `.env.localdev`.
-2. Se crea un consumidor de Pub/Sub (`PubSubConsumer`) apuntando a la subscription deseada.
-3. Se instancia el `BaseWorker` con:
-   - `settings`
-   - `consumer`
-   - `job_handler` (función que procesa cada mensaje)
-4. Se ejecuta `worker.start()`, que:
-   - Inicializa DB, storage, cache y demás infra
-   - Espera a que la subscription esté lista
-   - Escucha eventos en loop y ejecuta `job_handler` para cada mensaje
-   - Hace ack automático en Pub/Sub
+1. Se cargan variables (`settings`)
+2. Se inicializan dependencias:
+   - DB
+   - Storage
+3. Se inicia el `BaseWorker`
+4. El worker:
+   - Espera la subscription
+   - Escucha mensajes
+   - Ejecuta el job
+   - Maneja errores
+   - Hace ACK automático
 
 ---
 
-## 📝 Ejemplo de job
+## 🔄 Flujo REAL de procesamiento
+
+```
+Backend → Pub/Sub → Worker → DB + Storage
+```
+
+### Paso a paso:
+
+1. Backend sube archivos a storage
+2. Backend publica mensaje:
+
+```json
+{
+  "folder_id": "uuid",
+  "files": ["path/file1.jpg", "path/file2.png"]
+}
+```
+
+3. Worker recibe mensaje
+4. Worker:
+
+- crea registro en DB (`WorkerJob`)
+- procesa archivos
+- guarda resultado
+- marca status (`done` o `failed`)
+- hace ACK
+
+---
+
+## 🧠 Persistencia de Jobs (IMPORTANTE)
+
+Cada procesamiento queda registrado en DB:
+
+Tabla: `worker_jobs`
+
+Campos clave:
+
+- `status`: pending | processing | done | failed
+- `payload`: mensaje original
+- `result`: resultado del procesamiento
+- `error`: error si falló
+
+👉 Esto permite:
+- debug real
+- trazabilidad
+- evitar "trabajos fantasma"
+- auditoría
+
+---
+
+## 📝 Ejemplo de Job
 
 Archivo: `workers/example/job.py`
 
-import asyncio
-from worker_system.core.logger import get_logger
-
-logger = get_logger()
-
-async def run_example_job(payload: dict):
-logger.info("👋 Hello from example worker!")
-logger.info(f"📦 Payload recibido: {payload}")
-
-    for i in range(5, 0, -1):
-        logger.info(f"⏳ Continuando en {i}...")
-        await asyncio.sleep(1)
-
-    logger.info("🎉 Ejemplo de worker y job funcionando correctamente")
+```python
+async def run_example_job(payload: dict, storage):
+    # 1. Crear job en DB
+    # 2. Procesar archivos (descarga desde MinIO)
+    # 3. Validar contenido
+    # 4. Guardar resultado
+    # 5. Actualizar status
+```
 
 ---
 
-## 🛠 Cómo crear un nuevo worker
+## ⚠️ Manejo de errores y ACK
 
-1. Crear carpeta en `workers/`:
+### 🔴 Si el job falla:
 
-```
-workers/nuevo_worker/
-├── job.py
-└── main.py
-```
+- NO se hace ACK
+- Pub/Sub reintenta automáticamente
 
-2. Implementar `job.py` con tu función `async def run_job(payload: dict)`.
-3. Implementar `main.py` similar a:
+### 🟢 Si el job termina:
 
-```
-import asyncio
-from worker_system.config.settings import get_settings
-from worker_system.integrations.pubsub import PubSubConsumer
-from worker_system.shared.base_worker import BaseWorker
-from worker_system.workers.nuevo_worker.job import run_job
-
-async def main():
-settings = get_settings()
-consumer = PubSubConsumer(settings)
-worker = BaseWorker(settings=settings, consumer=consumer, job_handler=run_job)
-await worker.start()
-
-if **name** == "**main**":
-asyncio.run(main())
-
-```
-
-4. Registrar el worker en el **docker-compose** del workspace siguiendo el naming:
-
-worker-<nombre-del-worker>
+- Se hace ACK
+- El mensaje se elimina de la cola
 
 ---
 
-## 🔧 Logging
+## 🚨 Riesgo importante
 
-Se utiliza `colorlog` para logs en consola con colores por nivel:
+Si haces ACK aunque falle:
 
-- DEBUG: cyan
-- INFO: green
-- WARNING: yellow
-- ERROR: red
-- CRITICAL: bold_red
+❌ pierdes el mensaje  
+❌ pierdes el trabajo  
+❌ no hay retry  
 
----
+Por eso:
 
-## 📂 Dependencias importantes
-
-- asyncio
-- sqlalchemy + asyncpg (opcional)
-- google-cloud-pubsub
-- minio
-- pydantic-settings
-- colorlog
+👉 **El ACK solo debe ocurrir si el procesamiento terminó correctamente**
 
 ---
 
-## 💡 Tips
+## 🔁 Reintentos (Retry)
 
-- Los workers son **event-driven**: todo se basa en los mensajes de Pub/Sub.
-- Puedes agregar storage, cache, clientes externos dentro de `BaseWorker.setup()`.
-- El worker puede correr sin DB o storage, pero ciertos jobs podrían fallar si dependen de ellos.
-- Mantén la consistencia en los nombres de subscriptions y buckets según `.env.localdev`.
+En GCP puedes configurar:
+
+- máximo de intentos
+- backoff
+- dead-letter queue
+
+En local:
+- los retries son automáticos e infinitos (emulador)
 
 ---
 
-## 📦 Docker
+## 🧵 Concurrencia (Queue control)
 
-El worker cuenta con un `Dockerfile` propio:
+El worker procesa mensajes en loop.
+
+Opciones para controlar carga:
+
+### 1. Serial (default)
+1 mensaje a la vez
+
+### 2. Paralelo controlado (ejemplo futuro)
+
+```python
+semaphore = asyncio.Semaphore(3)
 ```
 
-FROM python:3.11-slim
+👉 limita a 3 jobs concurrentes
+
+---
+
+## 🛠 BaseWorker
+
+Centraliza inicialización:
+
+```python
+async def setup():
+    await init_db()
+    await storage.start()
+```
+
+👉 Permite que nuevos workers:
+- no repitan código
+- solo definan su job
+
+---
+
+## 🧪 Desarrollo
+
+### Cambios en código
+
+No necesitas rebuild:
+
+```
+docker compose restart worker-example
+```
+
+Gracias a:
+
+```
+volumes:
+  - ./workers:/app
+```
+
+---
+
+## 🧱 Docker
+
+```
+FROM python:3.12-slim
 
 WORKDIR /app
 
 COPY pyproject.toml .
 COPY src ./src
 
-RUN pip install --no-cache-dir --upgrade pip \
- && pip install --no-cache-dir .
+RUN pip install --upgrade pip \
+ && pip install .
 
 ENV PYTHONPATH=/app
 
-CMD ["python", "src/worker_system/workers/example/main.py"]
-
+CMD ["sh", "-c", "python ${WORKER_PATH}"]
 ```
 
-> No es necesario exponer puertos, el worker corre dentro del workspace y se conecta a los servicios internos.
+---
+
+## 🧠 Buenas prácticas
+
+✔ Persistir TODO en DB  
+✔ Nunca confiar solo en logs  
+✔ No hacer ACK en fallos  
+✔ Mantener jobs idempotentes  
+✔ Separar infraestructura de lógica  
 
 ---
 
 ## 🔮 Futuro
 
-- Agregar soporte a múltiples workers en paralelo
-- Manejo de retries y dead-letter
-- Integración con más storage o colas
+- Dead Letter Queue
+- Retry policies avanzadas
+- Workers paralelos
+- Observabilidad (metrics + tracing)
+- Orquestación por tipo de job
+
+---
+
+## 💡 Nota importante de arquitectura
+
+Este worker **duplica modelos del backend intencionalmente**.
+
+👉 Esto permite:
+- desacoplamiento real
+- independencia de deploy
+- evitar dependencias cruzadas
+
+⚠️ Trade-off:
+- mantenimiento manual (copy-paste de modelos)
+
+---
+
+## 🧪 Estado actual
+
+✔ Worker funcionando  
+✔ DB integrada  
+✔ Storage integrado  
+✔ Pub/Sub integrado  
+✔ Flujo completo probado end-to-end  
+
+---
+
+🚀 Listo para escalar a producción

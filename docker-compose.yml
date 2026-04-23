@@ -1,5 +1,3 @@
-version: "3.9"
-
 services:
   worker:
     build: .
@@ -11,4 +9,4 @@ services:
       PYTHONPATH: /app
       WORKER_PATH: src/worker_system/workers/example/main.py
 
-    command: ["python", "src/worker_system/workers/example/main.py"]
+    command: [ "python", "src/worker_system/workers/example/main.py" ]
