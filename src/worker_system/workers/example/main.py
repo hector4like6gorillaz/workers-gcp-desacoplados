@@ -1,31 +1,18 @@
+"""
+Backward-compatible entrypoint for the example worker.
+
+The canonical entrypoint is now the generic runtime:
+
+    WORKER_NAME=example  python src/worker_system/runtime.py
+
+This shim keeps the historical invocation
+`python src/worker_system/workers/example/main.py` working by pinning the
+worker name explicitly. New workers do NOT need a file like this.
+"""
+
 import asyncio
 
-from worker_system.config.settings import get_settings
-from worker_system.integrations.pubsub import PubSubConsumer
-from worker_system.shared.base_worker import BaseWorker
-from worker_system.workers.example.job import run_example_job
-from worker_system.core.logger import get_logger
-
-
-async def main():
-    logger = get_logger()
-    settings = get_settings()
-
-    logger.info("🚀 Starting Worker-example...")
-    logger.info(f"Environment: {settings.ENVIRONMENT_NAME}")
-
-    consumer = PubSubConsumer(settings)
-
-    worker = BaseWorker(
-        settings=settings,
-        consumer=consumer,
-        job_handler=run_example_job,
-        use_db=True,
-        use_storage=True,
-    )
-
-    await worker.start()
-
+from worker_system.runtime import run
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(run(worker_name="example"))

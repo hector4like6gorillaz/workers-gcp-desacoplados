@@ -15,5 +15,6 @@ RUN pip install --upgrade pip \
 
 ENV PYTHONPATH=/app
 
-# 👇 YA NO hardcodeamos el worker
-CMD ["sh", "-c", "python ${WORKER_PATH}"]
+# Generic, worker-agnostic entrypoint.
+# The worker to run is selected at runtime via the WORKER_NAME env var.
+CMD ["python", "src/worker_system/runtime.py"]

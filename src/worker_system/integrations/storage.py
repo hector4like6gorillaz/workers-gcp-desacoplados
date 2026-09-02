@@ -1,10 +1,14 @@
+from typing import Optional
+
 from minio import Minio
+
+from worker_system.config.settings import Settings
 
 
 class StorageService:
-    def __init__(self, settings):
+    def __init__(self, settings: Settings):
         self.settings = settings
-        self.client = None
+        self.client: Optional[Minio] = None
 
     async def start(self):
         if self.settings.STORAGE_PROVIDER != "minio":

@@ -14,12 +14,22 @@ class Settings(BaseSettings):
     LOG_LEVEL: str = "DEBUG"
 
     # =========================================================
+    # 🧩 WORKER SELECTION
+    # =========================================================
+    # Logical worker/domain this runtime should run. Supplied from outside
+    # (Docker Compose / environment). The generic runtime loads
+    # worker_system.workers.<WORKER_NAME>.
+    WORKER_NAME: Optional[str] = None
+
+    # =========================================================
     # 📬 PUB/SUB
     # =========================================================
-    GCP_PROJECT_ID: Optional[str] = None 
+    GCP_PROJECT_ID: Optional[str] = None
 
     PUBSUB_EMULATOR_HOST: Optional[str] = None
 
+    # Per-worker subscriptions. Each worker resolves its own from settings
+    # (e.g. a future "orders" worker would add ORDERS_SUBSCRIPTION_ID).
     EXAMPLE_SUBSCRIPTION_ID: Optional[str] = None
 
     # =========================================================
@@ -57,14 +67,15 @@ class Settings(BaseSettings):
     # =========================================================
     def log_summary(self, logger):
         logger.info(f"🌍 ENV: {self.ENVIRONMENT_NAME}")
+        logger.info(f"🧩 WORKER_NAME: {self.WORKER_NAME}")
         logger.info(f"📡 PUBSUB: {self.PUBSUB_EMULATOR_HOST}")
         logger.info(f"📦 BUCKET: {self.STORAGE_BUCKET}")
 
+        if not self.WORKER_NAME:
+            logger.warning("⚠️ Missing WORKER_NAME")
+
         if not self.GCP_PROJECT_ID:
             logger.warning("⚠️ Missing GCP_PROJECT_ID")
-
-        if not self.EXAMPLE_SUBSCRIPTION_ID:
-            logger.warning("⚠️ Missing EXAMPLE_SUBSCRIPTION_ID")
 
 
 # =========================================================

@@ -1,19 +1,40 @@
 import os
 import tempfile
 from datetime import datetime
+from typing import Any, Mapping
 
+from pydantic import ValidationError
 from sqlalchemy import update
 
 from worker_system.core.logger import get_logger
 from worker_system.core import database
+from worker_system.integrations.storage import StorageService
 from worker_system.workers.example.model import WorkerJob
+from worker_system.workers.example.schemas import ExampleMessage
 
 logger = get_logger()
 
 
-async def run_example_job(payload: dict, storage):
+async def run_example_job(payload: Mapping[str, Any], storage: StorageService) -> None:
+    """
+    Handle one `example` message.
+
+    ``payload`` is the already-JSON-decoded message dict handed over by the
+    generic PubSubConsumer. It is validated here into the worker-owned
+    ``ExampleMessage`` contract before any work happens; an invalid message
+    raises ``ValidationError`` (logged by the consumer, not ACKed, retried).
+    """
     logger.info("👋 Hello from example worker!")
     logger.info(f"📦 Payload recibido: {payload}")
+
+    # =========================================================
+    # ✅ VALIDATE CONTRACT
+    # =========================================================
+    try:
+        message = ExampleMessage.model_validate(payload)
+    except ValidationError as e:
+        logger.error(f"❌ Invalid example message, does not match contract: {e}")
+        raise
 
     job_id = None
 
@@ -24,9 +45,10 @@ async def run_example_job(payload: dict, storage):
         async with database.SessionLocal() as session:
             job = WorkerJob(
                 job_type="process_images",
-                folder_id=payload.get("folder_id"),
+                folder_id=message.folder_id,
                 status="processing",
-                payload=payload,
+                # store the original message verbatim for audit/trace
+                payload=dict(payload),
             )
 
             session.add(job)
@@ -48,9 +70,7 @@ async def run_example_job(payload: dict, storage):
     all_ok = True
 
     try:
-        files = payload.get("files", [])
-
-        for file_path in files:
+        for file_path in message.files:
             try:
                 tmp_file = tempfile.NamedTemporaryFile(delete=False)
                 tmp_path = tmp_file.name

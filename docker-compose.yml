@@ -5,8 +5,14 @@ services:
     volumes:
       - .:/app
 
+    env_file:
+      - config/.env.localdev
+
     environment:
       PYTHONPATH: /app
-      WORKER_PATH: src/worker_system/workers/example/main.py
+      # Select which worker/domain this runtime runs.
+      # Change to `orders`, `notifications`, ... to run a different worker
+      # (no code or Dockerfile changes needed).
+      WORKER_NAME: example
 
-    command: [ "python", "src/worker_system/workers/example/main.py" ]
+    command: [ "python", "src/worker_system/runtime.py" ]

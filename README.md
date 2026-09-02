@@ -14,8 +14,9 @@ Está pensado como **template base para construir workers reales**, siguiendo bu
 
 ```
 worker_system/
+├── runtime.py                 # 🧩 Entrypoint GENÉRICO (selecciona worker por WORKER_NAME)
 ├── config/
-│ └── settings.py              # Variables de entorno
+│ └── settings.py              # Variables de entorno (incluye WORKER_NAME)
 ├── core/
 │ ├── database.py             # Conexión DB (Local / Cloud SQL)
 │ └── logger.py               # Logger
@@ -23,17 +24,24 @@ worker_system/
 │ ├── base.py                 # Base de SQLAlchemy
 │ └── database_tables.py      # Nombres de tablas
 ├── integrations/
-│ ├── pubsub.py               # Cliente Pub/Sub
+│ ├── pubsub.py               # Cliente Pub/Sub (subscription se recibe por parámetro)
 │ └── storage.py              # Cliente Storage (MinIO/GCS)
 ├── shared/
-│ ├── base_worker.py          # Clase base del worker
+│ ├── base_worker.py          # Clase base del worker (setup + loop + ACK)
+│ ├── worker_spec.py          # Contrato WorkerSpec (implementación ↔ runtime)
 │ └── utils.py
 └── workers/
     └── example/
+        ├── __init__.py       # get_spec(settings) -> WorkerSpec  (registro del worker)
         ├── job.py            # Lógica del job
-        ├── main.py           # Entry point
+        ├── main.py           # Shim de compatibilidad (opcional)
         └── model.py          # Modelo DB del job
 ```
+
+> 🧩 **Runtime vs implementación.** `runtime.py` + `base_worker.py` + `pubsub.py`
+> son genéricos y NO conocen ningún worker concreto. Cada worker vive en
+> `workers/<nombre>/` y se expone al runtime mediante `get_spec(settings)`.
+> El worker a ejecutar se elige **desde fuera** con `WORKER_NAME`.
 
 ---
 
@@ -49,12 +57,18 @@ ENVIRONMENT_NAME=LOCALDEV
 LOG_LEVEL=DEBUG
 ```
 
+### 🔹 Worker
+
+```
+WORKER_NAME=example        # qué worker corre este runtime → workers/<WORKER_NAME>/
+```
+
 ### 🔹 Pub/Sub
 
 ```
 GCP_PROJECT_ID=poc-realidad-alterada
 PUBSUB_EMULATOR_HOST=http://pubsub-emulator:8085
-EXAMPLE_SUBSCRIPTION_ID=example-sub
+EXAMPLE_SUBSCRIPTION_ID=example-sub   # subscription del worker "example"
 ```
 
 ### 🔹 Storage
@@ -79,7 +93,19 @@ DATABASE_SCHEMA=workspace
 
 ## 🚀 Ejecución
 
-Desde el workspace principal:
+Entrypoint genérico (elige el worker con `WORKER_NAME`):
+
+```
+WORKER_NAME=example  python src/worker_system/runtime.py
+```
+
+Standalone con Docker:
+
+```
+docker compose up            # usa WORKER_NAME=example (ver docker-compose.yml)
+```
+
+Desde el workspace principal (mientras su compose siga apuntando al shim):
 
 ```
 docker compose up worker-example
@@ -94,17 +120,22 @@ El worker se conecta automáticamente a:
 
 ## 🧠 Flujo del Worker
 
-1. Se cargan variables (`settings`)
-2. Se inicializan dependencias:
+1. `runtime.py` lee `WORKER_NAME`
+2. Importa `worker_system.workers.<WORKER_NAME>` y llama a `get_spec(settings)`
+   → obtiene `WorkerSpec` (job_handler, subscription_id, use_db, use_storage)
+   → error claro si `WORKER_NAME` falta, el worker no existe, o no hay subscription
+3. Se cargan variables (`settings`)
+4. Se construye `PubSubConsumer(settings, subscription_id=spec.subscription_id)`
+5. Se inicia el `BaseWorker` con el `job_handler` del spec
+6. Se inicializan dependencias según el spec:
    - DB
    - Storage
-3. Se inicia el `BaseWorker`
-4. El worker:
+7. El worker:
    - Espera la subscription
    - Escucha mensajes
    - Ejecuta el job
    - Maneja errores
-   - Hace ACK automático
+   - Hace ACK sólo si el handler terminó OK
 
 ---
 
@@ -283,7 +314,56 @@ RUN pip install --upgrade pip \
 
 ENV PYTHONPATH=/app
 
-CMD ["sh", "-c", "python ${WORKER_PATH}"]
+# Entrypoint genérico: el worker se elige con WORKER_NAME (env)
+CMD ["python", "src/worker_system/runtime.py"]
+```
+
+La imagen es única y reutilizable: se levanta un contenedor por worker
+cambiando sólo `WORKER_NAME`.
+
+---
+
+## ➕ Agregar un nuevo worker
+
+No se toca el runtime genérico. Sólo se implementa y se registra el worker:
+
+1. Crear el paquete `src/worker_system/workers/<nombre>/`:
+
+```
+workers/orders/
+├── __init__.py     # get_spec(settings) -> WorkerSpec
+├── job.py          # async def run_orders_job(payload[, storage])
+└── model.py        # modelo(s) DB propios (opcional)
+```
+
+2. En `__init__.py`:
+
+```python
+from worker_system.shared.worker_spec import WorkerSpec
+from worker_system.workers.orders.job import run_orders_job
+
+
+def get_spec(settings) -> WorkerSpec:
+    return WorkerSpec(
+        name="orders",
+        job_handler=run_orders_job,
+        subscription_id=settings.ORDERS_SUBSCRIPTION_ID,
+        use_db=True,
+        use_storage=False,
+    )
+```
+
+3. Añadir `ORDERS_SUBSCRIPTION_ID` a `config/settings.py` y a los `.env`.
+
+4. Levantar un contenedor con `WORKER_NAME=orders` (mismo build):
+
+```yaml
+worker-orders:
+  build: { context: ./workers }
+  container_name: worker-orders
+  environment:
+    WORKER_NAME: orders
+  # ...igual que worker-example
 ```
 
 ---

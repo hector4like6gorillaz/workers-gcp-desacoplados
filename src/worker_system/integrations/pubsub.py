@@ -1,22 +1,31 @@
 import asyncio
 import json
-from typing import Callable, Awaitable
+from typing import Any, Awaitable, Callable
 
 from google.cloud import pubsub_v1
 from google.api_core import exceptions
 
+from worker_system.config.settings import Settings
 from worker_system.core.logger import get_logger
 
 
 logger = get_logger()
 
+# The generic consumer hands the decoded JSON object to the worker handler.
+# Each worker is responsible for validating that dict into its own typed
+# contract (e.g. a Pydantic model) — the runtime stays domain-agnostic.
+MessageHandler = Callable[[dict[str, Any]], Awaitable[None]]
+
 
 class PubSubConsumer:
-    def __init__(self, settings):
+    def __init__(self, settings: Settings, subscription_id: str | None = None):
         self.settings = settings
 
         self.project_id = settings.GCP_PROJECT_ID
-        self.subscription_id = settings.EXAMPLE_SUBSCRIPTION_ID
+        # The subscription is provided by the caller (the runtime resolves it
+        # from the selected worker's spec). Fallback keeps older callers that
+        # relied on EXAMPLE_SUBSCRIPTION_ID working.
+        self.subscription_id = subscription_id or settings.EXAMPLE_SUBSCRIPTION_ID
 
         if settings.PUBSUB_EMULATOR_HOST:
             self.subscriber = pubsub_v1.SubscriberClient(
@@ -56,7 +65,7 @@ class PubSubConsumer:
     # =========================================================
     # 🔁 LISTEN LOOP
     # =========================================================
-    async def listen(self, handler: Callable[[dict], Awaitable[None]]):
+    async def listen(self, handler: MessageHandler):
         logger.info(f"👂 Listening to {self.subscription_id}")
 
         while True:
@@ -75,9 +84,25 @@ class PubSubConsumer:
                     continue
 
                 for msg in response.received_messages:
+                    # --- decode: must be UTF-8 JSON object ---
                     try:
                         data = json.loads(msg.message.data.decode("utf-8"))
+                    except (UnicodeDecodeError, json.JSONDecodeError) as e:
+                        logger.error(
+                            f"❌ Non-JSON message {msg.message.message_id!r}, "
+                            f"skipping without ACK: {e}"
+                        )
+                        continue
 
+                    if not isinstance(data, dict):
+                        logger.error(
+                            f"❌ Message {msg.message.message_id!r} is not a JSON "
+                            f"object ({type(data).__name__}), skipping without ACK"
+                        )
+                        continue
+
+                    # --- handle + ACK only on success ---
+                    try:
                         await handler(data)
 
                         await asyncio.to_thread(
@@ -91,7 +116,7 @@ class PubSubConsumer:
                         logger.info("✅ ACK")
 
                     except Exception as e:
-                        logger.error(f"❌ Processing error: {e}")
+                        logger.error(f"❌ Processing error (no ACK, will retry): {e}")
 
             except (exceptions.DeadlineExceeded, TimeoutError):
                 continue
